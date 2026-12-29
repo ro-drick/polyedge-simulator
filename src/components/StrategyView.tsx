@@ -269,6 +269,32 @@ export const StrategyView: React.FC<StrategyViewProps> = ({
               Caps Leg 1 entry price for hedge room
             </div>
           </label>
+
+          <label className="block">
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300 font-medium">Max Allowed Spread</span>
+              <span className="font-mono tabular-nums text-amber-400">
+                {(config.maxSpread * 100).toFixed(1)}¢
+              </span>
+            </div>
+            <input
+              type="range"
+              min="0.01"
+              max="0.10"
+              step="0.005"
+              value={config.maxSpread}
+              onChange={(e) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  maxSpread: Number(e.target.value),
+                }))
+              }
+              className="mt-2 w-full accent-blue-500 cursor-pointer"
+            />
+            <div className="mt-1 text-[11px] text-slate-500">
+              Filters wide, illiquid live CLOB books
+            </div>
+          </label>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mt-5 pt-5 border-t border-slate-800">

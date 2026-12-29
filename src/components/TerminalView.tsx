@@ -203,8 +203,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             {visiblePositions.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-400">
                 {state.running
-                  ? 'Bot is scanning Crypto, NBA, Tennis & Esports books for live overreaction dips...'
-                  : 'No active positions. Start the bot or place a manual order from the CLOB ticket.'}
+                  ? 'Bot is watching live Polymarket CLOB WebSocket feeds for qualified dips...'
+                  : 'No active paper positions. Start the bot or submit a manual order from the CLOB ticket.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -215,7 +215,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                       <th className="py-2.5 px-3 text-right">Shares</th>
                       <th className="py-2.5 px-3 text-right">Leg 1</th>
                       <th className="py-2.5 px-3 text-right">OCO / Hedge</th>
-                      <th className="py-2.5 px-3 text-right">Hold</th>
+                      <th className="py-2.5 px-3 text-right">Updates</th>
                       <th className="py-2.5 px-3 text-right">P&amp;L</th>
                       <th className="py-2.5 px-3">State</th>
                       <th className="py-2.5 px-4 text-right">Action</th>
@@ -257,17 +257,17 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                             {pos.leg1Shares.toFixed(1)}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-200">
-                            {Math.round(pos.leg1Price * 100)}¢
+                            {(pos.leg1Price * 100).toFixed(1)}¢
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-300">
                             {pos.status === 'SCALPED_OUT' && pos.ocoSellTargetPrice
-                              ? `Sell ${Math.round(pos.ocoSellTargetPrice * 100)}¢`
+                              ? `Sell ${(pos.ocoSellTargetPrice * 100).toFixed(1)}¢`
                               : pos.leg2AvgPrice !== null
-                                ? `${Math.round(leg2ShownPrice * 100)}¢`
-                                : `${pos.ocoSellTargetPrice ? `${Math.round(pos.ocoSellTargetPrice * 100)}¢ / ` : ''}≤${Math.round(leg2ShownPrice * 100)}¢`}
+                                ? `${(leg2ShownPrice * 100).toFixed(1)}¢`
+                                : `${pos.ocoSellTargetPrice ? `${(pos.ocoSellTargetPrice * 100).toFixed(1)}¢ / ` : ''}≤${(leg2ShownPrice * 100).toFixed(1)}¢`}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-400">
-                            {pos.ticksHeld}t
+                            {pos.ticksHeld}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                             <span className={displayPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
@@ -313,12 +313,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           </div>
         </div>
 
-        {/* Right Column: CLOB Book + Execution Feed */}
+        {/* Right Column: Live CLOB Book + Execution Feed */}
         <div className="xl:col-span-4 space-y-6">
           <div className="bg-[#111827] border border-slate-800 rounded-xl p-5">
             <OrderBookPanel
               market={selectedMarket}
               availableCash={state.availableCash}
+              recentTrades={state.recordedTrades}
               onPlaceManualOrder={onPlaceManualOrder}
             />
           </div>
@@ -327,7 +328,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-200">Execution Feed</h2>
               <span className="text-xs text-slate-400 font-mono tabular-nums">
-                Tick #{state.tickStep}
+                {state.tickStep} WS updates
               </span>
             </div>
             <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/60">

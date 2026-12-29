@@ -9,7 +9,9 @@ export type SportType =
 
 export type MatchPhase = 'PRE_MATCH' | 'LIVE' | 'RESOLVED';
 
-export type MarketSource = 'polymarket-live' | 'sim-live';
+export type MarketSource = 'polymarket-live';
+
+export type BookDataSource = 'ws-book' | 'ws-delta' | 'rest-snapshot' | 'gamma';
 
 export interface OrderBookLevel {
   price: number;
@@ -21,40 +23,99 @@ export interface TokenOrderBook {
   asks: OrderBookLevel[];
   bestBid: number;
   bestAsk: number;
+  bestBidSize: number;
+  bestAskSize: number;
   mid: number;
   spread: number;
+  bidDepthUsd: number;
+  askDepthUsd: number;
+  bidDepthShares: number;
+  askDepthShares: number;
+  timestamp: number;
+  source: BookDataSource;
+}
+
+export interface RecordedTrade {
+  id: string;
+  marketId: string;
+  conditionId: string;
+  marketTitle: string;
+  sport: SportType;
+  tokenId: string;
+  outcomeIndex: 0 | 1;
+  outcome: string;
+  side: 'BUY' | 'SELL';
+  price: number;
+  size: number;
+  notionalUsd: number;
+  timestamp: number;
+  receivedAt: number;
+  txHash?: string;
+  source: 'ws' | 'data-api';
+}
+
+export interface RecordedBookSample {
+  id: string;
+  timestamp: number;
+  receivedAt: number;
+  latencyMs: number;
+  marketId: string;
+  conditionId: string;
+  marketTitle: string;
+  sport: SportType;
+  tokenId: string;
+  outcomeIndex: 0 | 1;
+  bestBid: number;
+  bestAsk: number;
+  bestBidSize: number;
+  bestAskSize: number;
+  mid: number;
+  spread: number;
+  combinedAsk: number | null;
+  bidLiquidityUsd: number;
+  askLiquidityUsd: number;
+  bidDepthShares: number;
+  askDepthShares: number;
+  minOrderSize: number;
+  tickSize: number;
+  source: 'ws-book' | 'ws-delta' | 'rest-snapshot';
+  eventType: string;
+}
+
+export interface LiveFeedStatus {
+  wsConnected: boolean;
+  wsState: 'connecting' | 'open' | 'reconnecting' | 'closed';
+  subscribedMarkets: number;
+  subscribedTokens: number;
+  lastMessageAt: number | null;
+  lastBookAt: number | null;
+  lastTradeAt: number | null;
+  lastDiscoveryAt: number | null;
+  totalWsMessages: number;
+  totalRecordedSamples: number;
+  totalRecordedTrades: number;
+  reconnectCount: number;
+  startedAt: number;
+  lastError: string | null;
 }
 
 export interface SportMetaState {
-  // Crypto short-duration candle
-  strikeDeltaPct?: number;
-  candleMinutesLeft?: number;
-  // Tennis
-  setsA?: number;
-  setsB?: number;
-  gamesA?: number;
-  gamesB?: number;
-  // NBA / NFL
+  minOrderSize?: number;
+  tickSize?: number;
+  negRisk?: boolean;
+  endDate?: string;
+  marketKind?: 'BTTS' | 'OU25' | 'WINNER' | 'CLOB';
   period?: number;
   scoreA?: number;
   scoreB?: number;
-  // Esports Single Map / BO3
-  mapNumber?: number;
-  mapsA?: number;
-  mapsB?: number;
-  roundsA?: number;
-  roundsB?: number;
-  map2FavoredSide?: 0 | 1;
-  isSingleMap?: boolean;
-  // Football
   minute?: number;
   goalsA?: number;
   goalsB?: number;
-  marketKind?: 'BTTS' | 'OU25' | 'WINNER';
 }
 
 export interface SimMarket {
   id: string;
+  conditionId: string;
   title: string;
   question: string;
   sport: SportType;
@@ -71,6 +132,17 @@ export interface SimMarket {
   books: [TokenOrderBook, TokenOrderBook];
   volume24h: number;
   liquidity: number;
+  minOrderSize: number;
+  tickSize: number;
+  lastTradePrice: number | null;
+  lastTradeSide: 'BUY' | 'SELL' | null;
+  lastTradeSize: number | null;
+  lastTradeAt: number | null;
+  bookTimestamp: number | null;
+  receivedAt: number | null;
+  latencyMs: number | null;
+  dataSource: BookDataSource;
+  endDate: string;
   polymarketUrl: string;
   lastEvent: string;
   resolvedOutcome: 0 | 1 | null;
@@ -207,6 +279,7 @@ export interface EquityPoint {
 
 export interface DiscoveredApiMarket {
   id: string;
+  conditionId: string;
   eventId: string;
   title: string;
   question: string;
@@ -238,6 +311,181 @@ export interface BotState {
   positions: ArbPosition[];
   logs: BotLogEntry[];
   equityHistory: EquityPoint[];
+  recordedTrades: RecordedTrade[];
+  recordedSamples: RecordedBookSample[];
+  feedStatus: LiveFeedStatus;
   liveApiConnected: boolean;
   lastDiscoveryAt: number | null;
 }
+
+export interface LiveStreamPayload {
+  type: 'init' | 'markets:refresh' | 'book:update' | 'trade:print' | 'feed:status';
+  markets?: SimMarket[];
+  market?: SimMarket;
+  trade?: RecordedTrade;
+  sample?: RecordedBookSample;
+  recordedTrades?: RecordedTrade[];
+  recordedSamples?: RecordedBookSample[];
+  feedStatus?: LiveFeedStatus;
+}
+
+// --- Realistic Historical Backtester Types ---
+
+export interface BacktestMarketSummary {
+  marketId: string;
+  conditionId: string;
+  marketTitle: string;
+  sport: SportType;
+  sampleCount: number;
+  tradeCount: number;
+  firstTs: number;
+  lastTs: number;
+  avgSpread: number;
+  avgLiquidityUsd: number;
+}
+
+export type BacktestTimelineEvent =
+  | { kind: 'book'; ts: number; data: RecordedBookSample }
+  | { kind: 'trade'; ts: number; data: RecordedTrade };
+
+export interface BacktestConfig {
+  orderLatencyMs: number;
+  cancelDelayMs: number;
+  sportsExtraDelayMs: number;
+  queuePositionPct: number; // 0 = front of queue, 100 = strict back of FIFO queue
+  queueCancelReliefPct: number; // fraction of shrinking book depth assumed canceled ahead of us
+  enforceMinOrderSize: boolean;
+  enforceTickSize: boolean;
+  cryptoPeakTakerFeePct: number; // dynamic p*(1-p)*4 peak fee at 50c (e.g. 1.56%)
+  sportsTakerFeePct: number;
+  macroTakerFeePct: number;
+  makerFeeBps: number; // 0 = zero fee, negative = rebate
+  slippageLevelsExtra: number; // extra ticks/cents penalty on emergency market exits
+  markoutHorizonMs: number; // post-fill adverse selection markout window
+  requireTradeThroughForMaker: boolean;
+}
+
+export interface BacktestFillRecord {
+  id: string;
+  orderId: string;
+  ts: number;
+  marketId: string;
+  marketTitle: string;
+  sport: SportType;
+  sideIndex: 0 | 1;
+  action: 'BUY' | 'SELL';
+  role: OrderRole;
+  orderType: OrderType;
+  price: number;
+  shares: number;
+  notionalUsd: number;
+  feeUsd: number;
+  fillMechanism: 'QUEUE_FIFO' | 'TRADE_THROUGH' | 'BOOK_CROSS' | 'TAKER_BOOK';
+  queueAheadAtPost: number;
+  queueDepletedShares: number;
+  isPartial: boolean;
+  snipedDuringCancel: boolean;
+  slippageCents: number;
+  midAtFill: number;
+  markoutPrice: number | null;
+  markoutCentsPerShare: number | null;
+  markoutUsd: number | null;
+}
+
+export interface BacktestTradeResult {
+  id: string;
+  marketId: string;
+  marketTitle: string;
+  sport: SportType;
+  sideIndex: 0 | 1;
+  entryPrice: number;
+  exitPrice: number | null;
+  sharesEntered: number;
+  sharesHedged: number;
+  partialEntry: boolean;
+  subMinDust: boolean;
+  snipedDuringCancel: boolean;
+  combinedCost: number | null;
+  grossPnlUsd: number;
+  feesUsd: number;
+  netPnlUsd: number;
+  queueWaitShares: number;
+  markoutCentsPerShare: number | null;
+  openedAt: number;
+  closedAt: number;
+  holdSeconds: number;
+  outcome:
+    | 'MERGED_INSTANT'
+    | 'SCALPED_OUT'
+    | 'STOPPED_OUT'
+    | 'TIME_STOPPED'
+    | 'END_MARK_TO_MARKET';
+}
+
+export interface BacktestEquityPoint {
+  ts: number;
+  label: string;
+  equity: number;
+  naiveEquity?: number;
+}
+
+export interface BacktestDiagnostics {
+  totalEvents: number;
+  bookEvents: number;
+  tradeEvents: number;
+  durationSec: number;
+  ordersSubmitted: number;
+  makerQueueFills: number;
+  tradeThroughFills: number;
+  bookCrossFills: number;
+  takerFills: number;
+  partialFills: number;
+  snipedDuringCancel: number;
+  rejectedMinOrderSize: number;
+  rejectedTickOrSpread: number;
+  rejectedInsufficientCash: number;
+  rejectedInsufficientDepth: number;
+  subMinDustPositions: number;
+  avgQueueAheadShares: number;
+  avgSlippageCents: number;
+  avgMarkoutCentsPerShare: number;
+  totalTakerFeesUsd: number;
+  totalMakerFeesUsd: number;
+  feeDragPctOfGrossWins: number;
+}
+
+export interface BacktestMetrics {
+  initialBankroll: number;
+  endingEquity: number;
+  netPnlUsd: number;
+  returnPct: number;
+  maxDrawdownUsd: number;
+  maxDrawdownPct: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  grossWinsUsd: number;
+  grossLossesUsd: number;
+  profitFactor: number;
+  avgWinUsd: number;
+  avgLossUsd: number;
+  expectancyPerTradeUsd: number;
+}
+
+export interface BacktestResult {
+  metrics: BacktestMetrics;
+  diagnostics: BacktestDiagnostics;
+  trades: BacktestTradeResult[];
+  fills: BacktestFillRecord[];
+  equityCurve: BacktestEquityPoint[];
+  naiveComparison: {
+    endingEquity: number;
+    netPnlUsd: number;
+    totalTrades: number;
+    winRatePct: number;
+    totalFeesUsd: number;
+    realityGapUsd: number;
+  } | null;
+}
+

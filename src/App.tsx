@@ -1,25 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Menu, RotateCcw, StepForward, X } from 'lucide-react';
+import { Menu, RefreshCw, RotateCcw, X } from 'lucide-react';
 import {
-  applyDiscoveredApiMarkets,
+  applyLiveBookUpdate,
+  applyLiveSnapshot,
+  applyLiveTradePrint,
   cancelClobOrder,
   computeTotalEquity,
   createInitialBotState,
   DEFAULT_BOT_CONFIG,
+  EMPTY_FEED_STATUS,
+  evaluateOrdersAndSignals,
   forcePositionAction,
   placeManualOrder,
-  stepBotSimulation,
 } from './engine/botEngine';
-import type { BotConfig, BotState, DiscoveredApiMarket, SportType } from './types/trading';
+import type { BotConfig, BotState, LiveStreamPayload, SportType } from './types/trading';
 import { TerminalView } from './components/TerminalView';
 import { MarketsView } from './components/MarketsView';
 import { OrdersView } from './components/OrdersView';
 import { StrategyView } from './components/StrategyView';
+import { BacktestView } from './components/BacktestView';
 
-type NavTab = 'terminal' | 'markets' | 'orders' | 'strategy';
+type NavTab = 'terminal' | 'markets' | 'orders' | 'backtest' | 'strategy';
 
-const STORAGE_STATE_KEY = 'polyedge_sim_state_v3';
-const STORAGE_CONFIG_KEY = 'polyedge_sim_config_v3';
+const STORAGE_STATE_KEY = 'polyedge_live_state_v4';
+const STORAGE_CONFIG_KEY = 'polyedge_live_config_v4';
 
 function loadSavedConfig(): BotConfig {
   try {
@@ -41,11 +45,17 @@ function loadSavedState(config: BotConfig): BotState {
   try {
     const raw = localStorage.getItem(STORAGE_STATE_KEY);
     if (!raw) return createInitialBotState(config);
-    const parsed = JSON.parse(raw) as BotState;
-    if (!parsed || !Array.isArray(parsed.markets) || parsed.markets.length === 0) {
+    const parsed = JSON.parse(raw) as Partial<BotState>;
+    if (!parsed || typeof parsed.availableCash !== 'number') {
       return createInitialBotState(config);
     }
-    return parsed;
+    return {
+      ...createInitialBotState(config),
+      ...parsed,
+      recordedTrades: Array.isArray(parsed.recordedTrades) ? parsed.recordedTrades : [],
+      recordedSamples: Array.isArray(parsed.recordedSamples) ? parsed.recordedSamples : [],
+      feedStatus: parsed.feedStatus ?? { ...EMPTY_FEED_STATUS },
+    };
   } catch {
     return createInitialBotState(config);
   }
@@ -59,6 +69,7 @@ export default function App() {
   const [discovering, setDiscovering] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sseConnected, setSseConnected] = useState(false);
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -74,64 +85,143 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(botState));
+      // Save compact state without bloating localStorage with large recorded buffers
+      const toSave: BotState = {
+        ...botState,
+        recordedTrades: botState.recordedTrades.slice(0, 60),
+        recordedSamples: botState.recordedSamples.slice(0, 60),
+      };
+      localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(toSave));
     } catch {
       // Ignore storage quota errors
     }
   }, [botState]);
 
-  // Discover live Polymarket events from backend proxy
+  // Ensure a valid market is selected once live markets arrive
+  useEffect(() => {
+    if (botState.markets.length > 0 && !botState.markets.some((m) => m.id === selectedMarketId)) {
+      setSelectedMarketId(botState.markets[0].id);
+    }
+  }, [botState.markets, selectedMarketId]);
+
+  // Trigger fresh Polymarket Gamma discovery & REST CLOB snapshots on the server
   const syncPolymarketMarkets = useCallback(async () => {
     setDiscovering(true);
     try {
       const res = await fetch('/api/polymarket/discover');
       if (res.ok) {
         const data = (await res.json()) as {
-          markets: DiscoveredApiMarket[];
-          liveConnected: boolean;
+          markets?: BotState['markets'];
+          feedStatus?: BotState['feedStatus'];
+          recordedTrades?: BotState['recordedTrades'];
+          recordedSamples?: BotState['recordedSamples'];
         };
-        setBotState((prev) =>
-          applyDiscoveredApiMarkets(prev, data.markets || [], Boolean(data.liveConnected))
-        );
+        if (Array.isArray(data.markets) && data.feedStatus) {
+          setBotState((prev) =>
+            applyLiveSnapshot(
+              prev,
+              data.markets || [],
+              data.feedStatus!,
+              data.recordedTrades || [],
+              data.recordedSamples || []
+            )
+          );
+        }
       }
     } catch {
-      // Simulation engine continues seamlessly even offline
+      // Server stream auto-reconnects
     } finally {
       setDiscovering(false);
     }
   }, []);
 
+  // Connect to authoritative live Polymarket CLOB WebSocket relay stream (SSE)
   useEffect(() => {
-    syncPolymarketMarkets();
-  }, [syncPolymarketMarkets]);
+    let closed = false;
+    let source: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Simulation heartbeat when bot is running
-  useEffect(() => {
-    if (!botState.running) return;
-    const intervalMs =
-      config.tickSpeed === 5 ? 450 : config.tickSpeed === 2 ? 1000 : 1800;
+    const connect = () => {
+      if (closed) return;
+      source = new EventSource('/api/polymarket/stream');
 
-    const timer = setInterval(() => {
-      setBotState((prev) => stepBotSimulation(prev, configRef.current));
-    }, intervalMs);
+      source.onopen = () => {
+        if (!closed) setSseConnected(true);
+      };
 
-    return () => clearInterval(timer);
-  }, [botState.running, config.tickSpeed]);
+      source.onmessage = (event) => {
+        if (closed) return;
+        try {
+          const payload = JSON.parse(event.data) as LiveStreamPayload;
+          if (payload.type === 'init' || payload.type === 'markets:refresh') {
+            if (payload.markets && payload.feedStatus) {
+              setBotState((prev) =>
+                applyLiveSnapshot(
+                  prev,
+                  payload.markets!,
+                  payload.feedStatus!,
+                  payload.recordedTrades || [],
+                  payload.recordedSamples || []
+                )
+              );
+            }
+          } else if (payload.type === 'book:update' && payload.market) {
+            setBotState((prev) =>
+              applyLiveBookUpdate(prev, payload.market!, payload.sample, payload.feedStatus, configRef.current)
+            );
+          } else if (payload.type === 'trade:print' && payload.trade) {
+            setBotState((prev) =>
+              applyLiveTradePrint(prev, payload.trade!, payload.market, payload.feedStatus, configRef.current)
+            );
+          } else if (payload.type === 'feed:status' && payload.feedStatus) {
+            setBotState((prev) => ({
+              ...prev,
+              feedStatus: payload.feedStatus!,
+              liveApiConnected: payload.feedStatus!.subscribedMarkets > 0,
+            }));
+          }
+        } catch {
+          // Ignore malformed event chunks
+        }
+      };
+
+      source.onerror = () => {
+        if (closed) return;
+        setSseConnected(false);
+        source?.close();
+        retryTimer = setTimeout(connect, 2500);
+      };
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      source?.close();
+    };
+  }, []);
 
   const handleToggleRunning = () => {
     setBotState((prev) => ({ ...prev, running: !prev.running }));
   };
 
-  const handleManualStep = () => {
-    setBotState((prev) => stepBotSimulation(prev, config));
+  const handleManualScan = () => {
+    setBotState((prev) => evaluateOrdersAndSignals(prev, config));
   };
 
   const handleResetSimulation = () => {
     const fresh = createInitialBotState(config);
-    setBotState(fresh);
-    setSelectedMarketId(fresh.markets[0]?.id || '');
+    setBotState((prev) => ({
+      ...fresh,
+      markets: prev.markets,
+      recordedTrades: prev.recordedTrades,
+      recordedSamples: prev.recordedSamples,
+      feedStatus: prev.feedStatus,
+      liveApiConnected: prev.liveApiConnected,
+      lastDiscoveryAt: prev.lastDiscoveryAt,
+    }));
     setConfirmReset(false);
-    syncPolymarketMarkets();
+    void syncPolymarketMarkets();
   };
 
   const totalEquity = computeTotalEquity(botState);
@@ -141,6 +231,7 @@ export default function App() {
   ).length;
 
   const sidebarSports: SportType[] = ['Crypto', 'NBA', 'Tennis', 'Esports', 'NFL', 'Football', 'Macro'];
+  const feed = botState.feedStatus;
 
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
@@ -172,7 +263,8 @@ export default function App() {
             [
               { id: 'terminal', label: 'Terminal' },
               { id: 'markets', label: 'Markets' },
-              { id: 'orders', label: 'Order Book' },
+              { id: 'orders', label: 'Order Book & Tape' },
+              { id: 'backtest', label: 'Backtest' },
               { id: 'strategy', label: 'Strategy' },
             ] as const
           ).map((nav) => (
@@ -212,7 +304,8 @@ export default function App() {
           [
             { id: 'terminal', label: 'Terminal' },
             { id: 'markets', label: 'Markets' },
-            { id: 'orders', label: 'Order Book' },
+            { id: 'orders', label: 'Tape' },
+            { id: 'backtest', label: 'Backtest' },
             { id: 'strategy', label: 'Strategy' },
           ] as const
         ).map((nav) => (
@@ -231,7 +324,6 @@ export default function App() {
 
       {/* Main Workspace: Sidebar + Content Viewport */}
       <div className="flex-1 flex relative">
-        {/* Left Sidebar (256px) */}
         <aside
           className={`${
             mobileMenuOpen ? 'fixed inset-y-14 left-0 z-20 block' : 'hidden'
@@ -239,7 +331,7 @@ export default function App() {
         >
           {/* Bankroll Summary */}
           <div>
-            <div className="text-xs font-medium text-slate-400">Bankroll Ledger</div>
+            <div className="text-xs font-medium text-slate-400">Paper Ledger (Live CLOB)</div>
             <div className="mt-3 space-y-2 text-xs">
               <div className="flex justify-between">
                 <span className="text-slate-400">Initial Capital</span>
@@ -279,39 +371,48 @@ export default function App() {
             </div>
           </div>
 
-          {/* Simulation Controls */}
-          <div className="pt-5 border-t border-slate-800 space-y-3">
+          {/* Live WebSocket Feed Telemetry */}
+          <div className="pt-5 border-t border-slate-800 space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-400">Simulation Speed</span>
-              <span className="text-xs font-mono tabular-nums text-slate-300">
-                {botState.running ? 'Running' : 'Paused'}
+              <span className="font-medium text-slate-400">CLOB WebSocket</span>
+              <span
+                className={`font-mono tabular-nums ${
+                  feed.wsConnected && sseConnected
+                    ? 'text-emerald-400'
+                    : feed.wsState === 'connecting' || feed.wsState === 'reconnecting'
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                }`}
+              >
+                {feed.wsConnected && sseConnected ? 'LIVE' : feed.wsState.toUpperCase()}
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg">
-              {([1, 2, 5] as const).map((spd) => (
-                <button
-                  key={spd}
-                  type="button"
-                  onClick={() => setConfig((prev) => ({ ...prev, tickSpeed: spd }))}
-                  className={`py-1 text-xs font-mono tabular-nums rounded transition-colors cursor-pointer ${
-                    config.tickSpeed === spd
-                      ? 'bg-slate-800 text-slate-100'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {spd}x
-                </button>
-              ))}
+            <div className="flex justify-between text-slate-300">
+              <span>Tracked Markets</span>
+              <span className="font-mono tabular-nums">{feed.subscribedMarkets}</span>
+            </div>
+            <div className="flex justify-between text-slate-300">
+              <span>WS Messages</span>
+              <span className="font-mono tabular-nums">{feed.totalWsMessages.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between text-slate-300">
+              <span>Book Samples</span>
+              <span className="font-mono tabular-nums">{feed.totalRecordedSamples.toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between text-slate-300">
+              <span>Trade Prints</span>
+              <span className="font-mono tabular-nums">{feed.totalRecordedTrades.toLocaleString()}</span>
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex gap-2 pt-2">
               <button
                 type="button"
-                onClick={handleManualStep}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+                onClick={syncPolymarketMarkets}
+                disabled={discovering}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
-                <StepForward className="w-3.5 h-3.5" />
-                <span>Step Tick</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${discovering ? 'animate-spin' : ''}`} />
+                <span>Resync</span>
               </button>
               {!confirmReset ? (
                 <button
@@ -332,11 +433,18 @@ export default function App() {
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              onClick={handleManualScan}
+              className="w-full py-1.5 px-2.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition-colors cursor-pointer"
+            >
+              Evaluate Signals Now
+            </button>
           </div>
 
           {/* Active Sport Scanners */}
           <div className="pt-5 border-t border-slate-800 space-y-2.5">
-            <div className="text-xs font-medium text-slate-400">Active Sport Engines</div>
+            <div className="text-xs font-medium text-slate-400">Active Categories</div>
             <div className="space-y-2">
               {sidebarSports.map((sport) => {
                 const count = botState.markets.filter(
@@ -383,12 +491,8 @@ export default function App() {
               </span>
             </div>
             <div className="flex justify-between text-slate-300">
-              <span>CTF Auto-Merge</span>
-              <span>{config.autoMergePairs ? 'Instant' : 'Off'}</span>
-            </div>
-            <div className="flex justify-between text-slate-300">
-              <span>OCO Scalp + Hedge</span>
-              <span>{config.ocoExitEnabled ? 'Enabled' : 'Hedge Only'}</span>
+              <span>Max Spread</span>
+              <span className="font-mono tabular-nums">{(config.maxSpread * 100).toFixed(1)}¢</span>
             </div>
             <div className="flex justify-between text-slate-300">
               <span>Open GTC Orders</span>
@@ -434,6 +538,8 @@ export default function App() {
               onCancelOrder={(orderId) => setBotState((prev) => cancelClobOrder(prev, orderId))}
             />
           )}
+
+          {activeTab === 'backtest' && <BacktestView botConfig={config} />}
 
           {activeTab === 'strategy' && (
             <StrategyView
