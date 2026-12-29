@@ -489,3 +489,182 @@ export interface BacktestResult {
   } | null;
 }
 
+// --- Live-Data Shadow Paper Trading & Execution Reconciliation Types ---
+
+export type ShadowOrderStatus =
+  | 'PENDING_SUBMIT'
+  | 'LIVE'
+  | 'PENDING_CANCEL'
+  | 'PARTIAL'
+  | 'FILLED'
+  | 'CANCELLED'
+  | 'EXPIRED';
+
+export type ShadowPredictedTrigger =
+  | 'NONE'
+  | 'BOOK_TOUCH'
+  | 'BOOK_CROSS'
+  | 'TRADE_TOUCH'
+  | 'IMMEDIATE_TAKER';
+
+export type ShadowObservedMechanism =
+  | 'NONE'
+  | 'QUEUE_FIFO'
+  | 'TRADE_THROUGH'
+  | 'BOOK_CROSS'
+  | 'TAKER_BOOK';
+
+export interface ShadowEvidenceEvent {
+  ts: number;
+  receivedAt: number;
+  kind: 'SUBMIT' | 'ACTIVATED' | 'BOOK_TOUCH' | 'QUEUE_RELIEF' | 'TRADE_AT' | 'TRADE_THROUGH' | 'CANCEL_REQ' | 'CANCEL_DONE' | 'PREDICTED_FILL' | 'OBSERVED_FILL' | 'MARKOUT';
+  price: number;
+  size: number;
+  detail: string;
+}
+
+export interface ShadowMarkoutSample {
+  horizonSec: 5 | 15 | 30;
+  targetTs: number;
+  sampledTs: number | null;
+  midPrice: number | null;
+  predictedCents: number | null;
+  observedCents: number | null;
+}
+
+export interface ShadowOrderRecord {
+  id: string;
+  origin: 'AUTO_STRATEGY' | 'MANUAL_PROBE';
+  marketId: string;
+  conditionId: string;
+  marketTitle: string;
+  sport: SportType;
+  tokenId: string;
+  outcomeIndex: 0 | 1;
+  outcomeName: string;
+  action: 'BUY' | 'SELL';
+  orderType: OrderType;
+  limitPrice: number;
+  shares: number;
+  tickSize: number;
+  minOrderSize: number;
+  reason: string;
+  submittedAt: number;
+  activeAt: number;
+  cancelRequestedAt: number | null;
+  cancelAt: number | null;
+  expiresAt: number;
+  status: ShadowOrderStatus;
+
+  // Market context snapshot at submission time
+  submitBestBid: number;
+  submitBestAsk: number;
+  submitBestBidSize: number;
+  submitBestAskSize: number;
+  submitMid: number;
+  submitSpread: number;
+  submitLatencyMs: number | null;
+
+  // Predicted (Optimistic / Naive) Execution Model
+  predictedStatus: 'WAITING' | 'FILLED' | 'CANCELLED' | 'EXPIRED';
+  predictedFilledAt: number | null;
+  predictedPrice: number | null;
+  predictedFilledShares: number;
+  predictedFeeUsd: number;
+  predictedTrigger: ShadowPredictedTrigger;
+
+  // Observed (Realistic Live-Tape) Execution Model
+  observedStatus: 'WAITING' | 'PARTIAL' | 'FILLED' | 'CANCELLED' | 'EXPIRED';
+  observedFilledAt: number | null;
+  observedFirstFillAt: number | null;
+  observedAvgPrice: number | null;
+  observedFilledShares: number;
+  observedFeeUsd: number;
+  observedMechanism: ShadowObservedMechanism;
+  snipedDuringCancel: boolean;
+
+  // Live Queue & Microstructure Telemetry
+  queueAheadInitial: number;
+  queueAheadRemaining: number;
+  volumeBurnedShares: number;
+  cancelReliefShares: number;
+  tradeThroughShares: number;
+  lastSeenDepthAtPrice: number | null;
+  touchCount: number;
+  timeAtPriceMs: number;
+  lastTouchTs: number | null;
+  bestPriceSeen: number;
+  latestMid: number;
+  latestBid: number;
+  latestAsk: number;
+  latestUpdateTs: number;
+  fillDelayMs: number | null;
+
+  // Post-fill adverse selection markouts (based on actual future mids)
+  markouts: ShadowMarkoutSample[];
+
+  // Audit trail of real observed market events impacting this order
+  evidence: ShadowEvidenceEvent[];
+}
+
+export interface ShadowPaperConfig {
+  running: boolean;
+  autoTradeEnabled: boolean;
+  bankrollUsd: number;
+  stakeUsdPerOrder: number;
+  minDipThreshold: number; // e.g. 0.015 (1.5c drop from observed baseline mid)
+  maxSpread: number;
+  minEntryProb: number;
+  maxEntryProb: number;
+  makerEntryOnly: boolean;
+  orderLatencyMs: number;
+  cancelDelayMs: number;
+  sportsExtraDelayMs: number;
+  queuePositionPct: number;
+  queueCancelReliefPct: number;
+  cryptoPeakTakerFeePct: number;
+  sportsTakerFeePct: number;
+  macroTakerFeePct: number;
+  makerFeeBps: number;
+  orderTtlSec: number;
+  maxActiveOrders: number;
+  cooldownSecPerMarket: number;
+  enabledSports: Record<SportType, boolean>;
+}
+
+export interface ShadowReconciliationSummary {
+  totalOrders: number;
+  activeOrders: number;
+  autoOrders: number;
+  manualOrders: number;
+  predictedFilledCount: number;
+  observedFilledCount: number;
+  observedPartialCount: number;
+  phantomFillCount: number; // Predicted filled, observed NEVER filled (queue/move/expiry)
+  observedOnlyCount: number;
+  snipedDuringCancelCount: number;
+  predictedFillRatePct: number;
+  observedFillRatePct: number;
+  avgQueueAheadShares: number;
+  avgFillDelayMs: number | null;
+  avgMarkout5sCents: number | null;
+  avgMarkout15sCents: number | null;
+  avgMarkout30sCents: number | null;
+  predictedFeesUsd: number;
+  observedFeesUsd: number;
+  predictedMarkPnlUsd: number;
+  observedMarkPnlUsd: number;
+  realityGapUsd: number;
+  predictedNotionalUsd: number;
+  observedNotionalUsd: number;
+  totalTouchesWithoutFill: number;
+  startedAt: number;
+  lastEventAt: number | null;
+}
+
+export interface ShadowStateSnapshot {
+  config: ShadowPaperConfig;
+  summary: ShadowReconciliationSummary;
+  orders: ShadowOrderRecord[];
+  trackedMarketsCount: number;
+}

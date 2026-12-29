@@ -19,8 +19,9 @@ import { MarketsView } from './components/MarketsView';
 import { OrdersView } from './components/OrdersView';
 import { StrategyView } from './components/StrategyView';
 import { BacktestView } from './components/BacktestView';
+import { LivePaperView } from './components/LivePaperView';
 
-type NavTab = 'terminal' | 'markets' | 'orders' | 'backtest' | 'strategy';
+type NavTab = 'terminal' | 'markets' | 'orders' | 'livepaper' | 'backtest' | 'strategy';
 
 const STORAGE_STATE_KEY = 'polyedge_live_state_v4';
 const STORAGE_CONFIG_KEY = 'polyedge_live_config_v4';
@@ -264,6 +265,7 @@ export default function App() {
               { id: 'terminal', label: 'Terminal' },
               { id: 'markets', label: 'Markets' },
               { id: 'orders', label: 'Order Book & Tape' },
+              { id: 'livepaper', label: 'Live Paper' },
               { id: 'backtest', label: 'Backtest' },
               { id: 'strategy', label: 'Strategy' },
             ] as const
@@ -305,6 +307,7 @@ export default function App() {
             { id: 'terminal', label: 'Terminal' },
             { id: 'markets', label: 'Markets' },
             { id: 'orders', label: 'Tape' },
+            { id: 'livepaper', label: 'Paper' },
             { id: 'backtest', label: 'Backtest' },
             { id: 'strategy', label: 'Strategy' },
           ] as const
@@ -538,6 +541,8 @@ export default function App() {
               onCancelOrder={(orderId) => setBotState((prev) => cancelClobOrder(prev, orderId))}
             />
           )}
+
+          {activeTab === 'livepaper' && <LivePaperView markets={botState.markets} />}
 
           {activeTab === 'backtest' && <BacktestView botConfig={config} />}
 
