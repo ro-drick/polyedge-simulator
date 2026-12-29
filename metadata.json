@@ -1,0 +1,8 @@
+{
+  "name": "PolyEdge Arbitrage Simulator",
+  "description": "Automated Polymarket CLOB paper-trading simulation bot for multi-sport legged volatility arbitrage across Tennis, NBA, Esports, NFL, and Football with a $25 starting bankroll.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
